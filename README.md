@@ -111,10 +111,34 @@ pio device monitor          # shows the Wi-Fi name, password and address
 3. Press **ARM**, then drag the joystick. Use the speed slider to limit top
    speed; it starts at 50 %.
 
-To use your home Wi-Fi instead, copy `include/wifi_secrets.example.h` to
-`include/wifi_secrets.h` and fill it in. The robot then appears at
-**http://makerbot.local**, or at the IP shown on the serial monitor. If it
-can't connect, it falls back to its own network.
+### Joining another Wi-Fi network (home, makerspace…)
+
+1. Join the robot's own network (`MakerBot-XXXX`) as above.
+2. Open **http://192.168.4.1/wifi** (or tap *Wi-Fi setup* on the driving page).
+3. Tap **Scan for networks**, pick yours, type its password, tap **Join now**.
+4. The page shows the robot's **address on that network** (e.g. `10.0.0.57`).
+   Switch your phone to that network and open the address. Bookmark it.
+
+The robot saves up to 5 networks and joins the strongest one it can see,
+so it moves between home and the makerspace by itself. *Save for later*
+stores a network that is out of range right now.
+
+You can always get back in: the robot's own network runs for the first
+3 minutes after every power-on (even when it has joined a network), whenever
+it is not on a network, and while a device is connected to it. Join it and
+open `/wifi` to see where the robot is. The robot is also reachable at
+**http://makerbot.local** on networks that allow that name lookup.
+
+Changes on the setup page are refused while the robot is armed. From any
+network other than the robot's own, they also need the robot password
+(`kApPassword`): change it from the default.
+
+Only 2.4 GHz networks work. Networks with a sign-in web page or a username
+as well as a password (WPA-Enterprise) cannot be used.
+
+You can also build a network into the firmware: copy
+`include/wifi_secrets.example.h` to `include/wifi_secrets.h` and fill it in.
+It is tried along with the saved ones.
 
 ### Settings on the page
 

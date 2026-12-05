@@ -126,18 +126,17 @@ constexpr uint8_t kRgbLedBrightness = 40;  // 0-255; status colours and the defa
 constexpr uint8_t kLedRingPosition[kRgbLedCount] = {0, 1, 2, 3};
 
 // -----------------------------------------------------------------------------
-// Wi-Fi. By default the robot creates its own network (works anywhere):
+// Wi-Fi. The robot has its own network (works anywhere):
 //   SSID "MakerBot-XXXX" (last 4 hex digits of its MAC), password below,
 //   then browse to http://192.168.4.1
-// To join your home Wi-Fi instead, copy include/wifi_secrets.example.h to
-// include/wifi_secrets.h (git-ignored) and fill it in; the robot falls back
-// to its own network if it cannot connect.
+// To make it join another network (home, makerspace), open
+// http://192.168.4.1/wifi - see README "Joining another Wi-Fi network".
+// kApPassword is also needed for Wi-Fi changes made from other networks.
 // -----------------------------------------------------------------------------
 constexpr const char* kApSsidPrefix = "MakerBot-";
 constexpr const char* kApPassword = "makerbot123";  // >= 8 chars; CHANGE ME
 constexpr uint8_t kApChannel = 6;
 constexpr const char* kHostname = "makerbot";       // http://makerbot.local
-constexpr uint32_t kStationConnectTimeoutMs = 12000;
 // Password for firmware updates over Wi-Fi (pio run -e robot_ota -t upload).
 // Must match upload_flags in platformio.ini. CHANGE ME (in both places).
 constexpr const char* kOtaPassword = "makerbot123";

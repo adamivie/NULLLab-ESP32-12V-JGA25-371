@@ -58,6 +58,7 @@ border-radius:8px;padding:0 8px}
 input[type=color]{padding:3px}
 .check{display:flex;gap:8px;align-items:center;color:var(--text);font-size:14px;margin:0;justify-content:flex-start}
 .check input{width:20px;height:20px;accent-color:var(--blue)}
+a{color:#9dbcff}
 #toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#000c;padding:10px 16px;border-radius:10px;
 opacity:0;transition:opacity .2s;pointer-events:none}
 #toast.show{opacity:1}
@@ -121,6 +122,7 @@ opacity:0;transition:opacity .2s;pointer-events:none}
       <div class="small" style="margin-top:8px">Red and yellow warning blinks always show, whatever is chosen here.</div>
     </div>
     <div class="small">Keyboard: arrows / WASD to drive, Space = STOP, Enter = arm/disarm.</div>
+    <div class="small"><a href="/wifi" id="wifiLink">Wi-Fi setup</a> – join another network, see the robot's address</div>
   </section>
 </main>
 <div id="toast"></div>

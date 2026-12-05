@@ -4,17 +4,12 @@
 #include <ESPmDNS.h>
 #include <Preferences.h>
 #include <WiFi.h>
-#include <esp_mac.h>
-#include <esp_wifi.h>
 
 #include "ControlProtocol.h"
 #include "net_log.h"
 #include "robot_config.h"
 #include "web_page.h"
-
-#if __has_include("wifi_secrets.h")
-#include "wifi_secrets.h"
-#endif
+#include "wifi_page.h"
 
 namespace {
 constexpr uint32_t kTelemetryPeriodMs = 50;  // 20 updates per second
@@ -37,64 +32,11 @@ const char* stateName(DriveState s) {
 WebControl::WebControl(DriveSystem& drive, StatusLeds& leds)
     : drive_(drive), leds_(leds), server_(80), ws_("/ws") {}
 
-void WebControl::startWifi() {
-  WiFi.persistent(false);  // don't wear flash with credentials
-  bool connected = false;
-
-#if defined(WIFI_STA_SSID) && defined(WIFI_STA_PASSWORD)
-  WiFi.mode(WIFI_STA);
-  WiFi.setHostname(config::kHostname);
-  WiFi.setAutoReconnect(true);
-  WiFi.begin(WIFI_STA_SSID, WIFI_STA_PASSWORD);
-  Log.printf("[wifi] joining \"%s\"", WIFI_STA_SSID);
-  const uint32_t start = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - start < config::kStationConnectTimeoutMs) {
-    delay(250);
-    Log.print('.');
-  }
-  Log.println();
-  connected = WiFi.status() == WL_CONNECTED;
-  if (connected) {
-    address_ = WiFi.localIP().toString();
-    Log.printf("[wifi] connected, open http://%s or http://%s.local\n", address_.c_str(), config::kHostname);
-  } else {
-    Log.println("[wifi] could not join - starting the robot's own network instead");
-    WiFi.disconnect(true);
-  }
-#endif
-
-  if (!connected) {
-    uint8_t mac[6] = {};
-    esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP);
-    char ssid[33];
-    snprintf(ssid, sizeof(ssid), "%s%02X%02X", config::kApSsidPrefix, mac[4], mac[5]);
-    WiFi.mode(WIFI_AP);
-    WiFi.softAPsetHostname(config::kHostname);
-    if (!WiFi.softAP(ssid, config::kApPassword, config::kApChannel)) {
-      Log.println("[wifi] !! failed to start access point (password must be 8-63 characters)");
-    }
-    address_ = WiFi.softAPIP().toString();
-    Log.printf("[wifi] network \"%s\", password \"%s\" -> open http://%s\n", ssid, config::kApPassword,
-                  address_.c_str());
-  }
-
-  // Radio power save makes the robot answer only around Wi-Fi beacons, which
-  // adds up to ~100 ms to every command. Switch it off, and again after every
-  // reconnect, because the setting does not always survive one.
-  WiFi.setSleep(false);
-  esp_wifi_set_ps(WIFI_PS_NONE);
-  WiFi.onEvent([](arduino_event_id_t) { esp_wifi_set_ps(WIFI_PS_NONE); }, ARDUINO_EVENT_WIFI_STA_GOT_IP);
-  wifi_ps_type_t powerSave = WIFI_PS_NONE;
-  esp_wifi_get_ps(&powerSave);
-  Log.printf("[wifi] radio power save: %s\n", powerSave == WIFI_PS_NONE ? "off" : "ON (expect laggy control)");
-  if (MDNS.begin(config::kHostname)) MDNS.addService("http", "tcp", 80);
-}
-
 // Firmware updates over Wi-Fi:  pio run -e robot_ota -t upload
 void WebControl::startOta() {
   ArduinoOTA.setHostname(config::kHostname);
   ArduinoOTA.setPassword(config::kOtaPassword);
-  ArduinoOTA.setMdnsEnabled(false);  // mDNS is already running (startWifi)
+  ArduinoOTA.setMdnsEnabled(false);  // mDNS is already running (WifiManager)
   ArduinoOTA.onStart([this]() {
     updating_ = true;  // refuse to drive while the flash is being rewritten
     drive_.emergencyStop();
@@ -111,10 +53,9 @@ void WebControl::startOta() {
 
 void WebControl::begin() {
   loadSettings();
-  startWifi();
+  wifi_.begin();
   Log.begin();
   startOta();
-  Log.printf("[log] telnet %s for this log; update with: pio run -e robot_ota -t upload\n", address_.c_str());
 
   ws_.onEvent([this](AsyncWebSocket*, AsyncWebSocketClient* client, AwsEventType type, void* arg, uint8_t* data,
                      size_t len) { onEvent(client, type, arg, data, len); });
@@ -127,6 +68,7 @@ void WebControl::begin() {
     response->addHeader("Cache-Control", "no-store");
     request->send(response);
   });
+  addWifiRoutes();
   // Browsers ask for icons on every visit. Answer with a tiny 404: redirecting
   // to "/" made each of those requests download the whole page again.
   server_.onNotFound([](AsyncWebServerRequest* request) {
@@ -281,7 +223,7 @@ void WebControl::sendTelemetry() {
                    "{\"st\":\"%s\",\"fw\":%d,\"link\":%d,\"lim\":%.2f,\"own\":%u,\"hw\":%d,\"rssi\":%d,"
                    "\"ex\":%.2f,\"tg\":%.2f,\"ovr\":%u,\"loopUs\":%u,\"w\":[",
                    stateName(s.state), s.faultWheel, s.linkOk ? 1 : 0, s.speedLimit, static_cast<unsigned>(ownerId_.load()),
-                   s.hardwareOk ? 1 : 0, WiFi.getMode() == WIFI_STA ? static_cast<int>(WiFi.RSSI()) : 0, s.expo, s.turnGain,
+                   s.hardwareOk ? 1 : 0, WiFi.isConnected() ? static_cast<int>(WiFi.RSSI()) : 0, s.expo, s.turnGain,
                    static_cast<unsigned>(s.loopOverruns), static_cast<unsigned>(s.maxLoopUs));
   for (int i = 0; i < config::kWheelCount && n > 0 && n < static_cast<int>(sizeof(buf)); ++i) {
     n += snprintf(buf + n, sizeof(buf) - n, "%s[%.2f,%.2f,%.2f]", i ? "," : "", s.wheels[i].targetMps,
@@ -296,6 +238,7 @@ void WebControl::sendTelemetry() {
 }
 
 void WebControl::loop(uint32_t nowMs) {
+  wifi_.loop(nowMs);
   ArduinoOTA.handle();
   Log.loop();
   if (nowMs - lastTelemetryMs_ >= kTelemetryPeriodMs) {
@@ -334,4 +277,85 @@ void WebControl::saveSettings() {
   prefs.putFloat("expo", s.expo);
   prefs.putFloat("turn", s.turnGain);
   prefs.end();
+}
+
+// --- Wi-Fi setup page --------------------------------------------------------
+
+namespace {
+void sendJson(AsyncWebServerRequest* request, int code, const String& body) {
+  AsyncWebServerResponse* response = request->beginResponse(code, "application/json", body);
+  response->addHeader("Cache-Control", "no-store");
+  request->send(response);
+}
+
+void sendError(AsyncWebServerRequest* request, int code, const char* message) {
+  char buf[160];
+  char escaped[128];
+  if (!jsonEscape(message, escaped, sizeof(escaped))) escaped[0] = '\0';
+  snprintf(buf, sizeof(buf), "{\"error\":\"%s\"}", escaped);
+  sendJson(request, code, buf);
+}
+
+String formValue(AsyncWebServerRequest* request, const char* name) {
+  const AsyncWebParameter* p = request->getParam(name, true);  // form body only
+  return p != nullptr ? p->value() : String();
+}
+
+bool sameText(const String& a, const char* b) {
+  // Compare every byte, so the time taken does not reveal how much matched.
+  const size_t n = strlen(b);
+  uint8_t diff = a.length() != n;
+  for (size_t i = 0; i < n; ++i) diff |= static_cast<uint8_t>(i < a.length() ? a[i] ^ b[i] : 1);
+  return diff == 0;
+}
+}  // namespace
+
+bool WebControl::wifiChangeAllowed(AsyncWebServerRequest* request) {
+  const DriveState st = drive_.status().state;
+  if (st == DriveState::Armed || st == DriveState::Stopping) {
+    sendError(request, 409, "Disarm the robot first");
+    return false;
+  }
+  if (!wifi_.isApAddress(request->client()->localIP()) && !sameText(formValue(request, "pw"), config::kApPassword)) {
+    Log.printf("[http] Wi-Fi change from %s refused: wrong robot password\n",
+               request->client()->remoteIP().toString().c_str());
+    sendError(request, 403, "Wrong robot password");
+    return false;
+  }
+  return true;
+}
+
+void WebControl::addWifiRoutes() {
+  server_.on("/wifi", HTTP_GET, [](AsyncWebServerRequest* request) {
+    AsyncWebServerResponse* response = request->beginResponse(
+        200, "text/html", reinterpret_cast<const uint8_t*>(kWifiHtml), sizeof(kWifiHtml) - 1);
+    response->addHeader("Cache-Control", "no-store");
+    request->send(response);
+  });
+  // POST routes first: "/api/wifi" would otherwise also match "/api/wifi/...".
+  server_.on("/api/wifi/scan", HTTP_POST, [this](AsyncWebServerRequest* request) {
+    wifi_.requestScan();
+    sendJson(request, 200, "{\"ok\":true}");
+  });
+  server_.on("/api/wifi/join", HTTP_POST, [this](AsyncWebServerRequest* request) {
+    if (!wifiChangeAllowed(request)) return;
+    const WifiCredError e = wifi_.requestJoin(formValue(request, "ssid").c_str(), formValue(request, "pass").c_str());
+    if (e != WifiCredError::Ok) return sendError(request, 400, wifiCredErrorText(e));
+    sendJson(request, 200, "{\"ok\":true}");
+  });
+  server_.on("/api/wifi/save", HTTP_POST, [this](AsyncWebServerRequest* request) {
+    if (!wifiChangeAllowed(request)) return;
+    const WifiCredError e = wifi_.save(formValue(request, "ssid").c_str(), formValue(request, "pass").c_str());
+    if (e != WifiCredError::Ok) return sendError(request, 400, wifiCredErrorText(e));
+    sendJson(request, 200, "{\"ok\":true}");
+  });
+  server_.on("/api/wifi/forget", HTTP_POST, [this](AsyncWebServerRequest* request) {
+    if (!wifiChangeAllowed(request)) return;
+    if (!wifi_.forget(formValue(request, "ssid").c_str()))
+      return sendError(request, 404, "That network is not saved (one built into the firmware cannot be forgotten here)");
+    sendJson(request, 200, "{\"ok\":true}");
+  });
+  server_.on("/api/wifi", HTTP_GET, [this](AsyncWebServerRequest* request) {
+    sendJson(request, 200, wifi_.statusJson(wifi_.isApAddress(request->client()->localIP())));
+  });
 }

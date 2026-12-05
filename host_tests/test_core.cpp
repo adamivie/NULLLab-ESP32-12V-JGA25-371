@@ -11,6 +11,7 @@
 #include "StallDetector.h"
 #include "VelocityEstimator.h"
 #include "WheelSpeedController.h"
+#include "WifiConfig.h"
 
 static int g_failures = 0;
 static int g_checks = 0;
@@ -469,6 +470,122 @@ static void testLedEffects() {
   }
 }
 
+// ---------------------------------------------------------------------------
+static void testWifiConfig() {
+  printf("WifiConfig\n");
+  // Validation
+  CHECK(validateWifiCredential("Quelab", "") == WifiCredError::Ok);           // open network
+  CHECK(validateWifiCredential("Quelab", nullptr) == WifiCredError::Ok);
+  CHECK(validateWifiCredential("", "password1") == WifiCredError::SsidEmpty);
+  CHECK(validateWifiCredential(nullptr, "password1") == WifiCredError::SsidEmpty);
+  CHECK(validateWifiCredential("123456789012345678901234567890123", "") == WifiCredError::SsidTooLong);
+  CHECK(validateWifiCredential("12345678901234567890123456789012", "") == WifiCredError::Ok);  // exactly 32
+  CHECK(validateWifiCredential("Q", "1234567") == WifiCredError::PassTooShort);
+  CHECK(validateWifiCredential("Q", "12345678") == WifiCredError::Ok);
+  char p63[64], p64[65], p65[66];
+  memset(p63, 'x', 63); p63[63] = '\0';
+  memset(p64, 'a', 64); p64[64] = '\0';
+  memset(p65, 'a', 65); p65[65] = '\0';
+  CHECK(validateWifiCredential("Q", p63) == WifiCredError::Ok);
+  CHECK(validateWifiCredential("Q", p64) == WifiCredError::Ok);  // hex key
+  CHECK(validateWifiCredential("Q", p65) == WifiCredError::PassTooLong);
+  p64[10] = 'g';
+  CHECK(validateWifiCredential("Q", p64) == WifiCredError::PassBadHex);
+  CHECK(strlen(wifiCredErrorText(WifiCredError::PassTooShort)) > 0);
+
+  // List: newest first, update moves to the front, oldest dropped when full.
+  WifiNetworkList list;
+  CHECK(list.add("Home", "homepass1") == WifiCredError::Ok);
+  CHECK(list.add("Quelab", "labpass12") == WifiCredError::Ok);
+  CHECK(list.count() == 2 && strcmp(list.at(0).ssid, "Quelab") == 0 && strcmp(list.at(1).ssid, "Home") == 0);
+  CHECK(list.add("Home", "newpass12") == WifiCredError::Ok);
+  CHECK(list.count() == 2 && strcmp(list.at(0).ssid, "Home") == 0 && strcmp(list.at(0).pass, "newpass12") == 0);
+  CHECK(list.add("Bad", "short") == WifiCredError::PassTooShort && list.count() == 2);
+  for (const char* n : {"A", "B", "C", "D"}) CHECK(list.add(n, "") == WifiCredError::Ok);
+  CHECK(list.count() == kWifiMaxSaved);
+  CHECK(strcmp(list.at(0).ssid, "D") == 0 && list.find("Quelab") < 0 && list.find("Home") == 4);  // oldest dropped
+  CHECK(list.remove("B") && !list.remove("B") && list.count() == 4 && list.find("C") == 1 && list.find("A") == 2);
+
+  // Flash image round trip, and corrupt images rejected.
+  WifiNetworkList::Blob blob;
+  list.toBlob(blob);
+  WifiNetworkList back;
+  CHECK(back.fromBlob(&blob, sizeof(blob)) && back.count() == 4 && strcmp(back.at(3).pass, "newpass12") == 0);
+  CHECK(!back.fromBlob(&blob, sizeof(blob) - 1) && back.count() == 0);
+  WifiNetworkList::Blob bad = blob;
+  bad.version = 9;
+  CHECK(!back.fromBlob(&bad, sizeof(bad)));
+  bad = blob;
+  bad.count = kWifiMaxSaved + 1;
+  CHECK(!back.fromBlob(&bad, sizeof(bad)));
+  bad = blob;
+  memset(bad.items[1].ssid, 'z', sizeof(bad.items[1].ssid));  // not terminated
+  CHECK(!back.fromBlob(&bad, sizeof(bad)));
+  bad = blob;
+  bad.items[1] = bad.items[0];  // duplicate name
+  CHECK(!back.fromBlob(&bad, sizeof(bad)));
+  bad = blob;
+  strcpy(bad.items[2].pass, "short");
+  CHECK(!back.fromBlob(&bad, sizeof(bad)) && back.count() == 0);
+  WifiNetworkList::Blob empty;
+  WifiNetworkList().toBlob(empty);
+  CHECK(back.fromBlob(&empty, sizeof(empty)) && back.count() == 0);
+
+  // Attempt order: seen networks strongest first, then unseen (hidden) ones.
+  WifiCredential known[4];
+  strcpy(known[0].ssid, "Home");
+  strcpy(known[1].ssid, "Quelab");
+  strcpy(known[2].ssid, "Hidden");
+  strcpy(known[3].ssid, "Quelab");  // built-in copy of a saved network
+  const WifiSeen seen[] = {{"Neighbour", -40}, {"Home", -80}, {"Quelab", -70}, {"Quelab", -55}};
+  int order[4];
+  int n = planWifiAttempts(known, 4, seen, 4, order);
+  CHECK(n == 3 && order[0] == 1 && order[1] == 0 && order[2] == 2);
+  n = planWifiAttempts(known, 3, nullptr, 0, order);
+  CHECK(n == 3 && order[0] == 0 && order[1] == 1 && order[2] == 2);
+  CHECK(planWifiAttempts(known, 0, seen, 4, order) == 0);
+
+  // Disconnect reasons
+  CHECK(classifyWifiDisconnect(201) == WifiFailure::NotFound);
+  CHECK(classifyWifiDisconnect(210) == WifiFailure::NotFound);
+  CHECK(classifyWifiDisconnect(15) == WifiFailure::BadPassword);
+  CHECK(classifyWifiDisconnect(202) == WifiFailure::BadPassword);
+  CHECK(classifyWifiDisconnect(204) == WifiFailure::BadPassword);
+  CHECK(classifyWifiDisconnect(8) == WifiFailure::Other);
+  CHECK(classifyWifiDisconnect(0) == WifiFailure::None);
+  CHECK(strcmp(wifiFailureText(WifiFailure::BadPassword), "Wrong password") == 0);
+
+  // Setup network policy
+  ApPolicyInput in{true, false, kApBootWindowMs + 1, 0, kApIdleOffMs + 1};
+  CHECK(!apShouldRun(in));                       // joined, after the boot window, nobody on it
+  in.stationConnected = false;
+  CHECK(apShouldRun(in));                        // not joined: always available
+  in.stationConnected = true;
+  in.uptimeMs = 1000;
+  CHECK(apShouldRun(in));                        // first minutes after power-on
+  in.uptimeMs = kApBootWindowMs + 1;
+  in.apStations = 1;
+  CHECK(apShouldRun(in));                        // someone is using it
+  in.apStations = 0;
+  in.msSinceApStation = 1000;
+  CHECK(apShouldRun(in));                        // they only just left
+  in.msSinceApStation = kApIdleOffMs + 1;
+  in.testing = true;
+  CHECK(apShouldRun(in));                        // a join from the setup page is running
+
+  // JSON escaping
+  char out[64];
+  CHECK(jsonEscape("Quelab", out, sizeof(out)) && strcmp(out, "Quelab") == 0);
+  CHECK(jsonEscape("a\"b\\c", out, sizeof(out)) && strcmp(out, "a\\\"b\\\\c") == 0);
+  CHECK(jsonEscape("tab\there\x01", out, sizeof(out)) && strcmp(out, "tab\\u0009here\\u0001") == 0);
+  CHECK(jsonEscape("</script>", out, sizeof(out)) && strcmp(out, "\\u003c/script>") == 0);
+  CHECK(jsonEscape("caf\xc3\xa9", out, sizeof(out)) && strcmp(out, "caf\xc3\xa9") == 0);  // UTF-8 kept
+  char tiny[4];
+  CHECK(!jsonEscape("abcd", tiny, sizeof(tiny)) && tiny[0] == '\0');
+  CHECK(jsonEscape("abc", tiny, sizeof(tiny)) && strcmp(tiny, "abc") == 0);
+  CHECK(jsonEscape("", tiny, sizeof(tiny)) && tiny[0] == '\0');
+}
+
 int main() {
   testSlewRateLimiter();
   testVelocityEstimator();
@@ -477,6 +594,7 @@ int main() {
   testSkidSteer();
   testControlProtocol();
   testLedEffects();
+  testWifiConfig();
   printf("\n%d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }

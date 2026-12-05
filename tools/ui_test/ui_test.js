@@ -158,9 +158,101 @@ const getLog = async () => (await (await fetch(URL + "log")).json());
   await b.screenshot({ path: SHOTS + "/shot_driving.png" });
   await b.mouse.up();
 
+  // ---- Wi-Fi setup page --------------------------------------------------
+  await fetch(URL + "mock/disarm");
+  check(await a.getAttribute("#wifiLink", "href") === "/wifi", "driving page links to the Wi-Fi setup page");
+  const wctx = await browser.newContext({ ...devices["Pixel 7"], deviceScaleFactor: 1 });
+  const w = await wctx.newPage();
+  w.on("pageerror", e => errors.push("W: " + e.message));
+  w.on("console", m => { if (m.type() === "error" && !/status of 40[0-9]/.test(m.text())) errors.push("W: " + m.text()); });
+  w.on("dialog", d => d.accept());
+  const wstate = async () => (await (await fetch(URL + "mock/state")).json());
+  await w.goto(URL + "wifi");
+  await w.waitForSelector("#staBox div");
+  check((await w.textContent("#staBox")).includes("Not on any network yet"), "wifi: says the robot is on no network yet");
+  check((await w.textContent("#apBox")).includes("MakerBot-1A2B") && (await w.textContent("#apBox")).includes("192.168.4.1"),
+        "wifi: shows the robot's own network and address");
+  check(await w.isHidden("#robotPwWrap"), "wifi: no robot password needed over the robot's own network");
+
+  await w.click("#scan");
+  await w.waitForSelector("#nets li.pick", { timeout: 4000 });
+  const names = await w.$$eval("#nets li .name", els => els.map(e => e.textContent));
+  check(names[0] === "Quelab" && names.length === 4, `wifi: scan lists networks strongest first (${names.join(", ")})`);
+  check(await w.evaluate(() => window.__xss === undefined) && names.includes('<img src=x onerror="window.__xss=1">'),
+        "wifi: a network name containing HTML is shown as text, not run");
+  check((await w.textContent("#nets li.na")).includes("enterprise"), "wifi: enterprise network marked unsupported");
+  await w.click("#nets li.na");
+  check(await w.inputValue("#ssid") === "", "wifi: tapping an unsupported network does not select it");
+
+  await w.click("#nets li.pick >> text=Quelab");
+  check(await w.inputValue("#ssid") === "Quelab", "wifi: tapping a network fills in its name");
+  await w.fill("#pass", "short");
+  await w.click("#join");
+  await w.waitForFunction(() => document.getElementById("msg").textContent !== "");
+  check((await w.textContent("#msg")).includes("at least 8 characters"), "wifi: firmware's password rule shown (too short)");
+  check(await w.isEnabled("#join"), "wifi: Join button usable again after a rejected request");
+
+  await w.fill("#pass", "wrongpass1");
+  await w.click("#join");
+  await w.waitForFunction(() => document.getElementById("joinResult").textContent.includes("Could not join"), null, { timeout: 5000 });
+  check((await w.textContent("#joinResult")).includes("Wrong password"), "wifi: wrong password reported");
+  check((await wstate()).saved.length === 0, "wifi: a network that failed to join is not saved");
+
+  await w.click("#nets li.pick >> text=Quelab");
+  await w.fill("#pass", "labpass123");
+  await w.click("#show");
+  check(await w.getAttribute("#pass", "type") === "text", "wifi: Show reveals the password");
+  await w.click("#join");
+  await w.waitForSelector("#joinResult .spin", { timeout: 3000 });
+  check((await w.textContent("#joinResult")).includes("Joining Quelab"), "wifi: shows progress while joining");
+  await w.waitForSelector("#joinedIp", { timeout: 5000 });
+  check(await w.textContent("#joinedIp") === "10.0.0.57", "wifi: shows the robot's new address after joining");
+  check(await w.getAttribute("#joinedIp a", "href") === "http://10.0.0.57/", "wifi: address is a tappable link");
+  check((await w.textContent("#staIp")) === "10.0.0.57" && (await w.textContent("#staBox")).includes("makerbot.local"),
+        "wifi: 'where the robot is' shows network, address and name");
+  check(await w.inputValue("#pass") === "", "wifi: password field cleared after joining");
+  await w.waitForFunction(() => [...document.querySelectorAll("#saved .name")].some(e => e.textContent === "Quelab"));
+  check(true, "wifi: joined network appears under saved networks");
+  await w.screenshot({ path: SHOTS + "/shot_wifi_joined.png", fullPage: true });
+
+  await w.fill("#ssid", "HomeNet");
+  await w.fill("#pass", "homepass99");
+  await w.click("#save");
+  await w.waitForFunction(() => document.getElementById("msg").textContent.includes("Saved HomeNet"));
+  check(JSON.stringify((await wstate()).saved) === JSON.stringify(["HomeNet", "Quelab"]), "wifi: Save for later stores a network without joining");
+  await w.waitForFunction(() => [...document.querySelectorAll("#saved .name")].some(e => e.textContent === "HomeNet"));
+  await w.click("#saved li:has-text('HomeNet') button");
+  await w.waitForFunction(() => document.getElementById("msg").textContent.includes("Forgot HomeNet"));
+  check(JSON.stringify((await wstate()).saved) === JSON.stringify(["Quelab"]), "wifi: Forget removes a saved network");
+
+  // Changes are refused while driving.
+  await fetch(URL + "mock/arm");
+  await w.fill("#ssid", "OpenShop");
+  await w.fill("#pass", "");
+  await w.click("#save");
+  await w.waitForFunction(() => document.getElementById("msg").textContent !== "");
+  check((await w.textContent("#msg")).includes("Disarm the robot first"), "wifi: changes refused while the robot is armed");
+  await fetch(URL + "mock/disarm");
+
+  // Over the joined network a robot password is required.
+  await fetch(URL + "mock/via-sta");
+  await w.waitForSelector("#robotPwWrap:not([hidden])", { timeout: 3000 });
+  check(true, "wifi: robot password field shown when not on the robot's own network");
+  check((await w.textContent("#joinHint")).includes("moves the robot off Quelab"), "wifi: warns that joining moves the robot off its network");
+  await w.fill("#robotPw", "nope");
+  await w.click("#save");
+  await w.waitForFunction(() => document.getElementById("msg").textContent.includes("Wrong robot password"));
+  check(true, "wifi: wrong robot password refused");
+  await w.fill("#robotPw", "makerbot123");
+  await w.click("#save");
+  await w.waitForFunction(() => document.getElementById("msg").textContent.includes("Saved OpenShop"));
+  check((await wstate()).saved[0] === "OpenShop", "wifi: correct robot password accepted; open network saved");
+  check(await w.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "wifi: no horizontal scroll on a phone");
+  await w.screenshot({ path: SHOTS + "/shot_wifi_sta.png", fullPage: true });
+
   check(errors.length === 0, `no JS errors (${errors.join(" | ")})`);
   await browser.close();
   console.log(failures ? `\n${failures} FAILED` : "\nALL PASSED");
-  mock.server.close(); mock.parser.kill();
+  mock.server.close(); mock.parser.kill(); mock.wifiCli.kill();
   process.exit(failures ? 1 : 0);
 })();
