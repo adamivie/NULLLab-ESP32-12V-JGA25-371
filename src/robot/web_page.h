@@ -50,6 +50,15 @@ input[type=range]{width:100%;accent-color:var(--blue);height:28px}
 .bar i{position:absolute;top:0;bottom:0;background:var(--blue);left:50%;width:0}
 .bar b{position:absolute;top:-2px;bottom:-2px;width:2px;background:var(--text);left:50%}
 .small{font-size:12px;color:var(--dim)}
+fieldset{border:0;margin:0;padding:0;min-width:0;display:grid;grid-template-columns:1fr 1fr;gap:10px}
+fieldset[disabled]{opacity:.5}
+fieldset>div{min-width:0}fieldset>div.wide{grid-column:1/-1}fieldset>div[hidden]{display:none}
+select,input[type=color]{width:100%;height:38px;font:inherit;color:var(--text);background:#0c0f12;border:1px solid var(--line);
+border-radius:8px;padding:0 8px}
+input[type=color]{padding:3px}
+.check{display:flex;gap:8px;align-items:center;color:var(--text);font-size:14px;margin:0;justify-content:flex-start}
+.check input{width:20px;height:20px;accent-color:var(--blue)}
+a{color:#9dbcff}
 #toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#000c;padding:10px 16px;border-radius:10px;
 opacity:0;transition:opacity .2s;pointer-events:none}
 #toast.show{opacity:1}
@@ -73,12 +82,47 @@ opacity:0;transition:opacity .2s;pointer-events:none}
     <div class="card">
       <label for="lim"><span>Speed limit</span><span id="limVal">–</span></label>
       <input id="lim" type="range" min="10" max="100" step="5" value="50">
+      <label for="expo" style="margin-top:10px"><span>Stick softness (expo)</span><span id="expoVal">–</span></label>
+      <input id="expo" type="range" min="0" max="100" step="5" value="35">
+      <label for="turn" style="margin-top:10px"><span>Turn rate</span><span id="turnVal">–</span></label>
+      <input id="turn" type="range" min="20" max="100" step="5" value="65">
     </div>
     <div class="card">
       <div class="wheels" id="wheels"></div>
       <div class="small" id="info" style="margin-top:8px"></div>
     </div>
+    <div class="card">
+      <fieldset id="leds">
+        <div class="wide"><label for="ledMode"><span>Lights</span></label>
+          <select id="ledMode">
+            <option value="0">Status colours</option>
+            <option value="1">Solid colour</option>
+            <option value="2">Pulse (fade)</option>
+            <option value="3">Blink</option>
+            <option value="4">Spin (fade)</option>
+            <option value="5">Spin (blink)</option>
+            <option value="6">Front / back colours</option>
+            <option value="7">Palette sweep</option>
+            <option value="8">Rainbow</option>
+          </select></div>
+        <div id="ledC1Box"><label for="ledC1"><span id="ledC1Name">Colour</span></label><input id="ledC1" type="color" value="#00ff40"></div>
+        <div id="ledC2Box"><label for="ledC2"><span id="ledC2Name">Second colour</span></label><input id="ledC2" type="color" value="#000000"></div>
+        <div id="ledPalBox" class="wide"><label for="ledPal"><span>Palette</span></label>
+          <select id="ledPal">
+            <option value="0">Fire</option><option value="1">Ocean</option><option value="2">Forest</option>
+            <option value="3">Sunset</option><option value="4">Party</option><option value="5">Ice</option>
+            <option value="6">My two colours</option>
+          </select></div>
+        <div id="ledSpeedBox" class="wide"><label for="ledSpeed"><span>Effect speed</span><span id="ledSpeedVal"></span></label>
+          <input id="ledSpeed" type="range" min="1" max="100" value="50"></div>
+        <div id="ledBriBox" class="wide"><label for="ledBri"><span>Brightness</span><span id="ledBriVal"></span></label>
+          <input id="ledBri" type="range" min="1" max="255" value="40"></div>
+        <div id="ledMovBox" class="wide"><label class="check"><input id="ledMov" type="checkbox" checked>Animate only while moving</label></div>
+      </fieldset>
+      <div class="small" style="margin-top:8px">Red and yellow warning blinks always show, whatever is chosen here.</div>
+    </div>
     <div class="small">Keyboard: arrows / WASD to drive, Space = STOP, Enter = arm/disarm.</div>
+    <div class="small"><a href="/wifi" id="wifiLink">Wi-Fi setup</a> – join another network, see the robot's address</div>
   </section>
 </main>
 <div id="toast"></div>
@@ -104,8 +148,16 @@ function send(text) { if (ws && ws.readyState === 1) ws.send(text); }
 function handle(m) {
   if (m.hello !== undefined) { myId = m.hello; maxMps = m.maxMps || 1; names = m.names || []; buildWheels(); return; }
   if (m.msg) { toast(m.msg); return; }
+  if (m.pong !== undefined) { pingGot(m.pong); return; }
+  if (m.led) { if (Date.now() - ledSentAt > 1000) ledShow(m.led); return; }
   if (m.st === undefined) return;
+  if (m.st === "fault" && state !== "fault" && navigator.vibrate) navigator.vibrate([200, 100, 200]);
+  if (m.st === "armed" && state !== "armed" && navigator.vibrate) navigator.vibrate(40);
   state = m.st; owner = m.own === myId;
+  $("leds").disabled = !owner;
+  if (!limDragging && m.ex !== undefined) {
+    $("expo").value = Math.round(m.ex * 100); $("turn").value = Math.round(m.tg * 100); feelLabels();
+  }
   $("spectator").hidden = owner;
   const labels = {disarmed: ["DISARMED", "info"], armed: ["ARMED", "ok"], stopping: ["STOPPING", "warn"], fault: ["FAULT", "bad"]};
   const [txt, cls] = labels[state] || [state, ""];
@@ -122,6 +174,7 @@ function handle(m) {
   (m.w || []).forEach((w, i) => updateWheel(i, w[0], w[1], w[2]));
   draw();  // knob colour / hint depend on state and ownership
   $("info").textContent = `top speed ${maxMps.toFixed(2)} m/s` + (m.rssi ? ` · Wi-Fi ${m.rssi} dBm` : "") +
+    (pingMs !== null ? ` · ping ${Math.round(pingMs)} ms` + (pingWorst > 80 ? ` (worst ${Math.round(pingWorst)})` : "") : "") +
     ` · loop ${m.loopUs} µs` + (m.ovr ? ` · late ${m.ovr}` : "");
 }
 
@@ -178,11 +231,11 @@ function setFromPointer(e) {
   const r = cv.getBoundingClientRect(), R = Math.min(r.width, r.height) / 2 * 0.92 * (1 - 0.28);
   let x = (e.clientX - r.left - r.width / 2) / R, y = -(e.clientY - r.top - r.height / 2) / R;
   const m = Math.hypot(x, y); if (m > 1) { x /= m; y /= m; }
-  stick = {x, y}; draw();
+  stick = {x, y}; draw(); stickChanged();
 }
 cv.addEventListener("pointerdown", e => { if (activePointer !== null) return; activePointer = e.pointerId; cv.setPointerCapture(e.pointerId); setFromPointer(e); });
 cv.addEventListener("pointermove", e => { if (e.pointerId === activePointer) setFromPointer(e); });
-const release = e => { if (e.pointerId !== activePointer) return; activePointer = null; stick = {x: 0, y: 0}; draw(); };
+const release = e => { if (e.pointerId !== activePointer) return; activePointer = null; stick = {x: 0, y: 0}; draw(); stickChanged(); };
 cv.addEventListener("pointerup", release); cv.addEventListener("pointercancel", release); cv.addEventListener("lostpointercapture", release);
 
 // ---------- keyboard ----------
@@ -196,7 +249,7 @@ addEventListener("keyup", e => { if (keyMap[e.code]) { keys.delete(keyMap[e.code
 function keyStick() {
   if (activePointer !== null) return;
   stick = {x: (keys.has("r") ? 1 : 0) - (keys.has("l") ? 1 : 0), y: (keys.has("u") ? 1 : 0) - (keys.has("d") ? 1 : 0)};
-  draw();
+  draw(); stickChanged();
 }
 
 // ---------- buttons ----------
@@ -215,10 +268,81 @@ lim.addEventListener("input", () => {
   send(`L ${(lim.value / 100).toFixed(2)}`);
 });
 
+// ---------- driving feel ----------
+function feelLabels() {
+  const e = +$("expo").value;
+  $("expoVal").textContent = e === 0 ? "off (linear)" : e + "%";
+  $("turnVal").textContent = $("turn").value + "%";
+}
+["expo", "turn"].forEach(id => {
+  $(id).addEventListener("pointerdown", () => limDragging = true);
+  $(id).addEventListener("input", () => {
+    feelLabels(); send(`T ${($("expo").value / 100).toFixed(2)} ${($("turn").value / 100).toFixed(2)}`);
+  });
+});
+feelLabels();
+
+// ---------- lights ----------
+// Wire format (see ControlProtocol.h): E mode rgb1 rgb2 palette speed brightness movingOnly
+let ledSentAt = 0, ledTimer = null;
+const hex = n => "#" + n.toString(16).padStart(6, "0");
+function ledShow(f) {
+  $("ledMode").value = f[0]; $("ledC1").value = hex(f[1]); $("ledC2").value = hex(f[2]); $("ledPal").value = f[3];
+  $("ledSpeed").value = f[4]; $("ledBri").value = f[5]; $("ledMov").checked = !!f[6];
+  ledLayout();
+}
+function ledLayout() {
+  // Show only the controls the chosen effect uses.
+  const mode = +$("ledMode").value, custom = mode === 7 && +$("ledPal").value === 6;
+  $("ledC1Box").hidden = !([1, 2, 3, 4, 5, 6].includes(mode) || custom);
+  $("ledC2Box").hidden = !([3, 4, 5, 6].includes(mode) || custom);
+  $("ledC1Name").textContent = mode === 6 ? "Front colour" : "Colour";
+  $("ledC2Name").textContent = mode === 6 ? "Back colour" : "Second colour";
+  $("ledPalBox").hidden = mode !== 7;
+  const animated = [2, 3, 4, 5, 7, 8].includes(mode);
+  $("ledSpeedBox").hidden = $("ledMovBox").hidden = !animated;
+  $("ledBriBox").hidden = mode === 0;
+  $("ledSpeedVal").textContent = $("ledSpeed").value + "%";
+  $("ledBriVal").textContent = Math.round($("ledBri").value / 2.55) + "%";
+}
+function ledSend() {
+  ledLayout();
+  if (ledTimer) return;  // colour pickers fire constantly: send at most ~12x per second
+  ledTimer = setTimeout(() => {
+    ledTimer = null; ledSentAt = Date.now();
+    send("E " + [+$("ledMode").value, parseInt($("ledC1").value.slice(1), 16), parseInt($("ledC2").value.slice(1), 16),
+      +$("ledPal").value, +$("ledSpeed").value, +$("ledBri").value, $("ledMov").checked ? 1 : 0].join(" "));
+  }, 80);
+}
+["ledMode", "ledC1", "ledC2", "ledPal", "ledSpeed", "ledBri", "ledMov"].forEach(id => $(id).addEventListener("input", ledSend));
+ledLayout();
+
 // Joystick stream = heartbeat. If this page is hidden (phone locked, app
 // switched) the stream stops and the robot halts by itself; we also ask for a
 // gentle stop right away.
-setInterval(() => { if (owner && !document.hidden) send(`D ${stick.x.toFixed(3)} ${stick.y.toFixed(3)}`); }, 50);
+// A stick movement (above all: letting go) is sent at once, at most every
+// 20 ms; with the stick still, a heartbeat goes out every 50 ms.
+let stickSentAt = 0, stickTimer = null;
+function sendStick() {
+  if (!owner || document.hidden) return;
+  stickSentAt = performance.now(); send(`D ${stick.x.toFixed(3)} ${stick.y.toFixed(3)}`);
+}
+function stickChanged() {
+  const wait = 20 - (performance.now() - stickSentAt);
+  if (wait <= 0) sendStick();
+  else if (!stickTimer) stickTimer = setTimeout(() => { stickTimer = null; sendStick(); }, wait);
+}
+setInterval(() => { if (performance.now() - stickSentAt >= 50) sendStick(); }, 25);
+
+// Round-trip time to the robot, shown in the info line.
+let pingSeq = 0, pingSentAt = 0, pingMs = null, pingWorst = 0;
+function pingGot(n) {
+  if (n !== pingSeq) return;
+  const rtt = performance.now() - pingSentAt;
+  pingMs = pingMs === null ? rtt : pingMs * 0.7 + rtt * 0.3;
+  pingWorst = Math.max(pingWorst * 0.9, rtt);  // recent worst case, fades out
+}
+setInterval(() => { if (!document.hidden) { pingSeq = (pingSeq + 1) % 1000000; pingSentAt = performance.now(); send("P " + pingSeq); } }, 1000);
 document.addEventListener("visibilitychange", () => { if (document.hidden && owner) send("A 0"); });
 addEventListener("blur", () => { keys.clear(); keyStick(); });
 addEventListener("resize", resize);
