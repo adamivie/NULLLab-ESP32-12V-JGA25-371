@@ -25,7 +25,7 @@ header h1{font-size:16px;margin:0 auto 0 0;font-weight:650}
 .banner{margin:10px 14px 0;padding:10px 12px;border-radius:10px;display:flex;gap:10px;align-items:center;justify-content:space-between}
 .banner.warn{background:#3a2c0c;border:1px solid var(--amber)}.banner.bad{background:#3a1416;border:1px solid var(--red)}
 .banner[hidden]{display:none}
-main{flex:1;display:grid;grid-template-columns:1fr;grid-template-rows:minmax(220px,1fr) auto;gap:14px;padding:14px;min-height:0}
+main{flex:1;display:grid;grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr);gap:14px;padding:14px;min-height:0}
 @media (orientation:landscape) and (min-width:600px){main{grid-template-columns:1fr minmax(260px,340px);grid-template-rows:1fr}}
 #stickWrap{position:relative;min-height:0;min-width:0;display:flex;align-items:center;justify-content:center;overflow:hidden}
 #stick{touch-action:none;display:block}
@@ -204,15 +204,25 @@ function updateWheel(i, target, speed, duty) {
 // ---------- joystick ----------
 const cv = $("stick"), ctx = cv.getContext("2d");
 let activePointer = null;
+const RIM = 0.98, KNOB = 0.22;  // base circle (of the canvas) and knob (of the circle)
+const sideBySide = matchMedia("(orientation:landscape) and (min-width:600px)");  // same as the CSS
 function resize() {
-  // Square joystick that fits the space available, up to 420 CSS px.
-  const wrap = $("stickWrap"), side = Math.max(120, Math.min(wrap.clientWidth, wrap.clientHeight, 420));
-  const d = window.devicePixelRatio || 1;
+  // Square joystick as wide as the screen. Stacked above the controls it only
+  // gets smaller if ARM/STOP would otherwise be pushed off the screen.
+  const wrap = $("stickWrap"), main = wrap.parentElement;
+  let room = wrap.clientHeight;
+  if (!sideBySide.matches) {
+    const cs = getComputedStyle(main);
+    room = main.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom) - parseFloat(cs.rowGap) - $("arm").offsetHeight;
+  }
+  const side = Math.max(120, Math.floor(Math.min(wrap.clientWidth, room)));
+  const px = Math.round(side * (window.devicePixelRatio || 1));
+  if (cv.width === px && cv.style.width === side + "px") return;
   cv.style.width = cv.style.height = side + "px";
-  cv.width = cv.height = Math.round(side * d); draw();
+  cv.width = cv.height = px; draw();
 }
 function draw() {
-  const w = cv.width, h = cv.height, cx = w / 2, cy = h / 2, R = Math.min(w, h) / 2 * 0.92, kr = R * 0.28;
+  const w = cv.width, h = cv.height, cx = w / 2, cy = h / 2, R = Math.min(w, h) / 2 * RIM, kr = R * KNOB;
   ctx.clearRect(0, 0, w, h);
   ctx.lineWidth = Math.max(2, R * 0.012);
   ctx.strokeStyle = "#2a323c"; ctx.fillStyle = "#151a20";
@@ -226,7 +236,7 @@ function draw() {
   ctx.fillText(live ? "" : (owner ? "press ARM to drive" : "watching"), cx, cy + R * 0.62);
 }
 function setFromPointer(e) {
-  const r = cv.getBoundingClientRect(), R = Math.min(r.width, r.height) / 2 * 0.92 * (1 - 0.28);
+  const r = cv.getBoundingClientRect(), R = Math.min(r.width, r.height) / 2 * RIM * (1 - KNOB);
   let x = (e.clientX - r.left - r.width / 2) / R, y = -(e.clientY - r.top - r.height / 2) / R;
   const m = Math.hypot(x, y); if (m > 1) { x /= m; y /= m; }
   stick = {x, y}; draw(); stickChanged();
@@ -344,7 +354,7 @@ setInterval(() => { if (!document.hidden) { pingSeq = (pingSeq + 1) % 1000000; p
 document.addEventListener("visibilitychange", () => { if (document.hidden && owner) send("A 0"); });
 addEventListener("blur", () => { keys.clear(); keyStick(); });
 addEventListener("resize", resize);
-if (window.ResizeObserver) new ResizeObserver(resize).observe($("stickWrap"));
+if (window.ResizeObserver) { const ro = new ResizeObserver(resize); ro.observe($("stickWrap")); ro.observe($("stickWrap").parentElement); }
 resize(); connect();
 </script>
 </body>
