@@ -9,6 +9,10 @@ A two-deck, laser-cut acrylic chassis:
   **underneath** it between the axles, which keeps the centre of gravity low.
 - **Upper deck:** a full grid of M3 holes for sensors and add-ons. It also
   protects the board.
+- **Side panels:** two 3D-printed walls (orange in the renders) hold the decks
+  apart. They have brass heat-set inserts, so every screw goes into metal
+  threads, and windows for the board's USB port and the wiring. See
+  [Printed side panels](#printed-side-panels).
 
 ![assembly](images/assembly.png)
 
@@ -20,7 +24,7 @@ A two-deck, laser-cut acrylic chassis:
 | Ground clearance | 20 mm (bracket bottoms), 25 mm under the battery and front ToF bracket |
 | Deck spacing | 40 mm (board plus plugged-in wires, with room to spare) |
 | Battery | 3S LiPo up to ~110 × 34 × 26 mm, strapped under the lower deck |
-| Mass (estimated) | ~1.54 kg with the sensors, centre of gravity 55 mm above the floor |
+| Mass (estimated) | ~1.59 kg with the sensors and printed panels |
 
 ![side view](images/side.png)
 
@@ -39,13 +43,14 @@ From below (battery strapped between the axles):
 - the plates with all their holes
 - brackets, motors (gearbox, D-shaft, encoder board, plug and wires)
 - treaded wheels with spoked rims and hex couplings
-- brass standoffs, every screw and nut
+- the printed side panels with their brass inserts, every screw and nut
 - the battery with its straps and lead
 - NULLLAB's own 3D model of the Maker-ESP32, with every component
 
 All positions come from `chassis.py`, so the two models always agree. The
 script also checks the real board model against the plates, straps and
-wiring.
+wiring, and checks that no screw runs into a plate, panel or bracket
+(every screw length is right for what it goes through).
 
 ![full model](images/full_model.png)
 
@@ -77,6 +82,8 @@ python full_model.py      # downloads the board model from NULLLAB's GitHub the 
 | `out/cut_sheet_both_plates.svg` | Both plates laid out together for one LightBurn job (needs 330 × 204 mm of material) |
 | `out/size_check_24x36.pdf` | **24 × 36 in sheet for a 24-inch plotter:** both plates and the coupon at 1:1 with outlines of the real parts, X and Y scale bars, renders and a checklist (`size_check_poster.py`) |
 | `out/print_template_1to1.pdf` | The same plates on Letter/A4 pages, one per page |
+| `out/side_panel.stl` / `.step` | **3D print, 2 off.** The same part is used on both sides, turned round |
+| `out/insert_test.stl` | **Print this first.** Three insert holes (Ø3.8, 4.0, 4.2) to check your inserts, see [Printed side panels](#printed-side-panels) |
 | `out/chassis_assembly.step` | Full 3D assembly for any CAD program |
 | `viewer.html` | Interactive 3D view (`python3 -m http.server` in this folder, then open `/viewer.html`) |
 | `chassis.py` | Generator for all of the above |
@@ -181,9 +188,11 @@ workflow prefers DXF.
 |---|---|---|
 | 1 | Bottom plate, top plate, fit coupon | 1/4" (6.35 mm) acrylic |
 | 4 | JGA25 L-brackets + motor screws | from the motor kit |
-| 16 | **M3 × 14** screw + **M3 nylock nut** | brackets to the bottom plate (through 6.35 mm plate + 3.3 mm flange) |
-| 6 | M3 × 40 hex standoff, female–female | between the decks |
-| 12 | **M3 × 10** screw | standoff ends (through the 6.35 mm plate) |
+| 2 | Printed side panel (`out/side_panel.stl`) | PETG (or ASA/ABS), ~32 g each: see [Printed side panels](#printed-side-panels) |
+| 20 | **M3 × 5.7 brass heat-set insert**, 4.6 mm outside diameter | 10 per panel (the common "M3 × 5.7 × 4.6" size) |
+| 12 | **M3 × 12** screw | plates to the panels (6.35 mm plate + 5.65 mm into the insert) |
+| 8 | **M3 × 16** screw | brackets' outer screws, up through flange and plate into the panels' inserts (no nuts) |
+| 8 | **M3 × 14** screw + **M3 nylock nut** | brackets' inner screws (through 6.35 mm plate + 3.3 mm flange) |
 | 4 | M3 × 10 **nylon** standoff, 4 × M3 × 6 + 4 × **M3 × 10** nylon screws | board on the lower deck: M3 × 6 through the board, M3 × 10 up through the plate |
 | 2 | 20 mm hook-and-loop strap, ~200 mm | battery |
 | ~10 | 3 mm cable ties | wire management |
@@ -208,28 +217,70 @@ under screw heads help.
    the motors are sized for that orientation.
 3. **Brackets under the bottom plate.** The flange goes under the plate,
    pointing inwards, and the bracket face lines up with the plate's side edge.
-   Fit an M3 × 14 screw from the top and a nylock nut underneath. Before tightening,
-   slide the bracket outward in its slots until the face is flush with the edge.
-4. **Wheels:** fit the couplings and wheels onto the shafts.
-5. **Battery straps first.** The straps run under the board, so fit them now.
+   For now fit only the **inner** row: an M3 × 14 screw from the top and a
+   nylock nut underneath, finger-tight. The outer row goes into the side
+   panel in the next step.
+4. **Side panels.** Stand each panel on the bottom plate along its side edge,
+   with the flat outer face outwards (its insert bosses sit over the plate's
+   holes). Fix it with three M3 × 12 from underneath. Then fit the outer
+   bracket screws: M3 × 16 **up** through the bracket flange and plate into
+   the panel's inserts. Slide each bracket outward until its face is flush
+   with the edge, then tighten everything (snug, not hard: it's acrylic).
+5. **Wheels:** fit the couplings and wheels onto the shafts.
+6. **Battery straps first.** The straps run under the board, so fit them now.
    Thread each strap down through one slot of a pair and up through the other,
    leaving a loop hanging underneath for the battery.
-6. **Board:** fit the four nylon standoffs on the bottom plate and mount the
+7. **Board:** fit the four nylon standoffs on the bottom plate and mount the
    Maker-ESP32 across the robot, with its **DC-jack end on the left**,
    next to the long slot. The straps pass flat underneath it.
-7. **Wires:** bring each motor's cable up through the slot above it, plug it
+8. **Wires:** bring each motor's cable up through the slot above it, plug it
    in (motor wires to the motor ports, encoder wires to the pins in
    [docs/WIRING.md](../../docs/WIRING.md)), and tie it down at the cable-tie holes.
-8. **Battery:** slide it into the strap loops under the robot (lying across
+9. **Battery:** slide it into the strap loops under the robot (lying across
    it), cinch the straps, and bring its lead up through the slot beside the
    DC jack.
-9. **Top plate:** screw the six M3 × 40 standoffs onto the bottom plate, then
-   the top plate onto them. Sensor wires can come down through its two
+10. **Top plate:** lay it on the panels and fix it with six M3 × 12 from the top.
+   The board's USB port faces the right panel's window just behind the
+   middle, so you can plug in a cable and flash it without taking anything
+   apart. Sensor wires can come down through its two
    centre slots to the board.
-10. Continue with bring-up in the [main README](../../README.md#3-bring-up-and-calibration-do-this-once).
+11. Continue with bring-up in the [main README](../../README.md#3-bring-up-and-calibration-do-this-once).
 
 To swap or charge the battery, open the straps underneath; you don't need to
 take anything apart.
+
+## Printed side panels
+
+The decks are held apart by two printed walls instead of six metal standoffs.
+They're stiffer (standoffs let the decks rack sideways), every screw goes into
+a brass thread instead of plastic, and they also carry the outer bracket
+screws, so those need no nuts. They use the plates' existing holes: **plates
+you've already cut still fit**.
+
+![side panel](images/render_side.png)
+
+**Printing** (40 × 193 × 10.5 mm as laid out in the STL, fits any bed):
+
+- PETG, or ASA/ABS. PLA works but creeps under screw pressure and softens in a hot car.
+- Print it as the STL lies: **flat on its outer face**, no supports. The
+  layers then run along the panel, which is the strong direction for the
+  loads it carries.
+- 0.2 mm layers, **4 perimeters** (the inserts sit in the walls, not the
+  infill), 25–40 % gyroid infill, 5 top and bottom layers.
+
+**Inserts:**
+
+1. **Print `out/insert_test.stl` first** (5 minutes). It has three holes
+   marked with 1, 2 and 3 notches: Ø3.8, Ø4.0 and Ø4.2. Press an insert into
+   each. The right one goes in with gentle pressure, sits flush, and won't
+   spin when you screw an M3 in hard. The panels use Ø4.0 (`INSERT_HOLE_D`
+   in `chassis.py`); if hole 1 or 3 was better, change it and re-run.
+2. Iron at about **230 °C** for PETG (220 °C PLA, 250 °C ASA), with an
+   insert tip. Hold the panel **on its edge** so the hole points up, set the
+   insert on it, and let it sink under the iron's own weight. Stop just
+   proud of the surface, then press it flush with something flat and cold.
+3. Each panel takes 10: three in the top of the deck posts, three in the
+   bottom of them, and four in the short bracket posts.
 
 ## Why a 100 mm wheelbase
 
@@ -362,7 +413,9 @@ Every run rebuilds the 3D assembly and **refuses to write files if the
 design is broken**:
 
 - any two parts collide (motors, encoder plugs, bracket nuts, wheels, battery,
-  battery straps, standoffs, board and its plugged-in wires)
+  battery straps, side panels, board and its plugged-in wires)
+- the right side panel would block the board's USB plug, or an insert hole
+  has less than 2.2 mm of wall around it
 - the board would sit over the motor wire slots
 - spinning in place would need more than `TURN_TORQUE_MAX_FRACTION` of the motors' stall torque (60 %)
 - the robot could tip over under hard braking

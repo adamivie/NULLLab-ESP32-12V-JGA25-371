@@ -40,6 +40,8 @@ A laser-cut, two-deck acrylic chassis designed for exactly these parts is in
 lower deck between the motors (short wires), with the battery underneath for a
 low centre of gravity. You get cut files (SVG for LightBurn, plus DXF), a
 printable 1:1 check template, a 3D model, a parts list and assembly steps.
+The decks are held apart by two 3D-printed side panels with brass heat-set
+inserts (print files included).
 
 <img src="hardware/chassis/images/assembly.png" width="520" alt="chassis render">
 

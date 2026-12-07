@@ -13,9 +13,11 @@ paper template and the 3D model can never disagree:
     out/print_template_1to1.pdf     print at 100 % to check holes on paper
     out/chassis_assembly.step       full 3D assembly (open in any CAD tool)
     out/chassis_assembly.glb        same, for viewer.html (interactive 3D in a browser)
+    out/side_panel.stl / .step      3D-printed deck side panel (print two)
+    out/insert_test.stl             heat-set insert hole test - print this first
 
 The script also builds simplified 3D models of the motors, brackets, wheels,
-battery, standoffs and board and FAILS if any two parts collide or a
+battery, side panels (or standoffs) and board and FAILS if any two parts collide or a
 clearance rule is broken. Change a parameter, re-run, and it re-checks.
 
 Usage:  pip install -r requirements.txt && python chassis.py
@@ -38,7 +40,7 @@ PLATE_W = 160.0           # plate width (X); bracket faces sit flush with the si
 PLATE_L = 200.0           # plate length (Y)
 CORNER_R = 8.0
 WHEELBASE = 100.0         # front-to-rear axle distance (chosen with `python chassis.py --sweep`)
-STANDOFF_H = 40.0         # M3 hex standoffs between the decks (room to plug wires into the board)
+STANDOFF_H = 40.0         # gap between the decks (room to plug wires into the board)
 BOARD_STANDOFF_H = 10.0   # nylon M3 standoffs under the Maker-ESP32
 M3_CLEAR = 3.3            # M3 clearance hole (3.2-3.4 typical; see fit coupon)
 
@@ -73,6 +75,38 @@ BRK_SCREW_L = m3_length(ACRYLIC_T + BRK_T + M3_NUT_H + 1.0)
 # into a standoff / nylon standoff: through the plate plus >= 3.5 mm of thread engagement
 PLATE_SCREW_L = m3_length(ACRYLIC_T + 3.5)
 
+# What holds the two decks apart:
+#   "panels":    two 3D-printed side panels with M3 heat-set inserts. A wall
+#                resists racking (the decks shearing sideways in a bump) far
+#                better than posts, the inserts give metal threads, and the
+#                panel also replaces the nuts on the outer motor-bracket screws.
+#   "standoffs": six M3 x 40 female-female hex standoffs.
+# Both use the same holes in the plates, so plates cut for one work with the other.
+DECK_SUPPORT = "panels"
+PANEL_COLOUR = (0.95, 0.45, 0.1, 1.0)
+PANEL_T = 5.0               # wall thickness (X)
+PANEL_OUTER_INSET = 2.0     # outer face this far inside the plate edge
+PANEL_BOSS_D = 9.0          # round boss around each insert (>= 2.2 mm of plastic around the hole)
+PANEL_BRACKET_BOSS_H = 11.0 # bracket-screw bosses only reach this far up (keeps the top deck's grid free)
+PANEL_RAIL = 6.0            # solid band along the top and bottom edges
+PANEL_WEB = 2.5             # solid wall either side of a boss before a window starts
+PANEL_WINDOW_MIN = 12.0     # narrower gaps stay solid
+PANEL_WINDOW_R = 4.0
+# M3 x 5.7 mm heat-set inserts (the common "standard" size: Ruthex RX-M3x5.7,
+# CNC Kitchen M3 standard, 4.6 mm knurl). Hole per the maker; print
+# insert_test.stl to confirm it for your printer and filament.
+INSERT_L = 5.7
+INSERT_OD = 4.6
+INSERT_HOLE_D = 4.0
+INSERT_HOLE_DEPTH = INSERT_L + 2.0  # room for displaced plastic and the screw tip
+INSERT_G = 0.5
+PANEL_DENSITY = 1.27e-3     # PETG, g/mm^3 (PLA 1.24, ASA 1.07)
+PANEL_FILL = 0.85           # thin walls print nearly solid with 4 perimeters
+# deck screws: through the plate into the insert, a little short of its full length
+PANEL_SCREW_L = m3_length(ACRYLIC_T + INSERT_L - 0.5)
+# outer motor-bracket screws: up through flange and plate into the panel's insert
+BRK_PANEL_SCREW_L = m3_length(BRK_T + ACRYLIC_T + INSERT_L - 0.5)
+
 # JGA25-371 1:9.6 gearmotor (listing images)
 GEARBOX_D, GEARBOX_L = 25.0, 17.5
 MOTOR_D, MOTOR_L = 24.4, 31.0
@@ -93,6 +127,10 @@ BOARD_HOLES = [(4, 4), (4, 52), (76, 4), (76, 52)]  # (along length, along width
 BOARD_HOLE_D = M3_CLEAR   # board holes are 4.65; M3 nylon screws are plenty
 BOARD_COMPONENT_H = 20.0  # tallest parts incl. Dupont plugs on the headers (clearance checks)
 DC_JACK_SIDE = -1         # -1: DC jack faces the robot's left side, +1: right
+# Micro-USB port (board STEP model): faces the end opposite the DC jack, centred
+# this far across the board (Y) and above the board's top surface.
+BOARD_USB_Y, BOARD_USB_Z = -16.7, 1.3
+USB_PLUG = (13.0, 10.0)     # room for a plug's moulded body: width (Y), height (Z) - generous
 
 # Battery: 3S 2200 mAh LiPo (~105 x 34 x 26 mm).
 #   "under": strapped beneath the lower deck between the axles (lowest centre of gravity)
@@ -140,7 +178,7 @@ MASSES_G = {
     "wheel": 45.0,            # 65 mm wheel + coupling
     "bracket_screws": 8.0,
     "bracket": 15.0,
-    "standoff": 4.0,          # M3 x 35 brass hex
+    "standoff": 4.0,          # M3 x 40 brass hex (DECK_SUPPORT = "standoffs")
     "battery": 185.0,         # 3S 2200 mAh LiPo
     "maker_esp32": 35.0,
     "board_components": 0.0,  # included in maker_esp32
@@ -231,6 +269,101 @@ def standoff_positions():
     xs = PLATE_W / 2 - 8.0
     ys = PLATE_L / 2 - 8.0
     return [(sx * xs, sy * ys) for sx in (-1, 1) for sy in (-1, 1)] + [(-xs, 0.0), (xs, 0.0)]
+
+
+def panel_x_faces():
+    """(|x| of the inner face, |x| of the outer face) of a side panel's wall."""
+    x_out = PLATE_W / 2 - PANEL_OUTER_INSET
+    return x_out - PANEL_T, x_out
+
+
+def panel_deck_inserts(side):
+    """(x, y) of the full-height bosses: deck screws into inserts at both ends."""
+    return [(x, y) for x, y in standoff_positions() if x * side > 0]
+
+
+def panel_bracket_inserts(side):
+    """(x, y) of the outer-row motor-bracket screws, which go into inserts in the
+    panel instead of nuts."""
+    x = side * (PLATE_W / 2 - min(BRK_HOLE_ROWS))
+    return [(x, y + dy) for s, y in motor_positions() if s == side
+            for dy in (-BRK_HOLE_SPACING / 2, BRK_HOLE_SPACING / 2)]
+
+
+def panel_windows(side=1):
+    """(y0, y1) of the openings in a panel (cable access, USB plug, less plastic)."""
+    posts = sorted(y for _, y in panel_deck_inserts(side) + panel_bracket_inserts(side))
+    web = PANEL_BOSS_D / 2 + PANEL_WEB
+    return [(a + web, b - web) for a, b in zip(posts, posts[1:]) if (b - web) - (a + web) >= PANEL_WINDOW_MIN]
+
+
+def side_panel_solid(side):
+    """One side panel in robot coordinates (side -1 left, +1 right). The two
+    panels are identical parts: the design is symmetric front-to-back."""
+    import cadquery as cq
+
+    x_in, x_out = panel_x_faces()
+    h = STANDOFF_H
+    deck = panel_deck_inserts(1)
+    brk = panel_bracket_inserts(1)
+    y_end = max(abs(y) for _, y in deck)
+    solid = cq.Workplane("XY").box(x_out - x_in, 2 * y_end, h, centered=(False, True, False)).translate((x_in, 0, 0))
+    for x, y in deck:
+        solid = solid.union(cq.Workplane("XY").center(x, y).circle(PANEL_BOSS_D / 2).extrude(h))
+    for x, y in brk:
+        boss = cq.Workplane("XY").center(x, y).circle(PANEL_BOSS_D / 2).extrude(PANEL_BRACKET_BOSS_H)
+        solid = solid.union(boss.intersect(  # never past the outer face
+            cq.Workplane("XY").box(100, 100, h, centered=(False, True, False)).translate((x_out - 100, y, 0))))
+    for y0, y1 in panel_windows(1):
+        zc = h / 2
+        win = (cq.Workplane("YZ").workplane(offset=x_in - 10).center((y0 + y1) / 2, zc)
+               .sketch().rect(y1 - y0, h - 2 * PANEL_RAIL).vertices().fillet(PANEL_WINDOW_R).finalize()
+               .extrude(x_out - x_in + 20))
+        solid = solid.cut(win)
+    for x, y in deck:  # inserts from both ends
+        for z0 in (-0.01, h - INSERT_HOLE_DEPTH):
+            solid = solid.cut(cq.Workplane("XY").workplane(offset=z0).center(x, y)
+                              .circle(INSERT_HOLE_D / 2).extrude(INSERT_HOLE_DEPTH + 0.01))
+    for x, y in brk:  # inserts from below only
+        solid = solid.cut(cq.Workplane("XY").workplane(offset=-0.01).center(x, y)
+                          .circle(INSERT_HOLE_D / 2).extrude(INSERT_HOLE_DEPTH + 0.01))
+    solid = solid.translate((0, 0, ACRYLIC_T))
+    if side < 0:
+        solid = solid.mirror("YZ")
+    return solid
+
+
+def side_panel_for_printing():
+    """The panel lying on its outer face (flat on the bed, no supports): the
+    wall's layers then run along the decks, so racking loads stay inside
+    layers, and each insert is gripped by many layers along its length."""
+    import cadquery as cq
+
+    _, x_out = panel_x_faces()
+    p = side_panel_solid(1).rotate((0, 0, 0), (0, 1, 0), 90)  # (x, y, z) -> (z, y, -x)
+    bb = p.val().BoundingBox()
+    return p.translate((-(bb.xmin + bb.xmax) / 2, 0, -bb.zmin))
+
+
+def insert_test_piece():
+    """Prints in a few minutes: three insert holes (-0.2 / nominal / +0.2 mm),
+    in the same orientation and height above the bed as the panel's, marked
+    with 1, 2 and 3 notches. Press inserts into all three, then use the hole
+    size where the insert went in straight and holds best."""
+    import cadquery as cq
+
+    _, x_out = panel_x_faces()
+    hole_z = x_out - (PLATE_W / 2 - min(BRK_HOLE_ROWS))  # bracket insert: the closest to the bed
+    length, depth, height = 42.0, INSERT_HOLE_DEPTH + 4.0, hole_z + PANEL_BOSS_D / 2
+    block = cq.Workplane("XY").box(length, depth, height, centered=(True, False, False))
+    for i, d in enumerate((INSERT_HOLE_D - 0.2, INSERT_HOLE_D, INSERT_HOLE_D + 0.2)):
+        x = (i - 1) * 13.0
+        block = block.cut(cq.Workplane("XZ").workplane(offset=0.01).center(x, hole_z)
+                          .circle(d / 2).extrude(-INSERT_HOLE_DEPTH - 0.01))
+        for k in range(i + 1):  # notches on the top edge identify the hole
+            nx = x + (k - i / 2) * 2.5
+            block = block.cut(cq.Workplane("XY").box(1.0, 2.0, 1.2).translate((nx, 1.0, height - 0.6)))
+    return block
 
 
 def board_hole_positions():
@@ -802,10 +935,14 @@ def build_assembly(bottom: Plate, top: Plate):
         w1 = w0 + s * WHEEL_W
         parts[f"wheel_{tag}"] = (cyl_x(WHEEL_D, w0, w1, y, axis_z), (0.2, 0.2, 0.22, 1.0))
 
-    # standoffs between decks
-    for i, (x, y) in enumerate(standoff_positions()):
-        so = cq.Workplane("XY").center(x, y).polygon(6, 6.35).extrude(STANDOFF_H).translate((0, 0, ACRYLIC_T))
-        parts[f"standoff_{i}"] = (so, (0.85, 0.7, 0.3, 1.0))
+    # what holds the decks apart
+    if DECK_SUPPORT == "panels":
+        for side, tag in ((-1, "left"), (1, "right")):
+            parts[f"side_panel_{tag}"] = (side_panel_solid(side), PANEL_COLOUR)
+    else:
+        for i, (x, y) in enumerate(standoff_positions()):
+            so = cq.Workplane("XY").center(x, y).polygon(6, 6.35).extrude(STANDOFF_H).translate((0, 0, ACRYLIC_T))
+            parts[f"standoff_{i}"] = (so, (0.85, 0.7, 0.3, 1.0))
 
     # battery + straps
     bx, by = battery_footprint()
@@ -918,6 +1055,30 @@ def run_checks(parts, bottom: Plate, top: Plate):
                         f"{phys['turn_frac_stall'] * 100:.0f}% of stall (> {TURN_TORQUE_MAX_FRACTION * 100:.0f}%)")
     if phys["tip_margin"] < TIP_MARGIN_MIN:
         problems.append(f"tip-over margin {phys['tip_margin']:.2f} (< {TIP_MARGIN_MIN}): it could tip under hard braking")
+    # 5e. side panels: the USB cable must reach the board through a window, and
+    # every insert needs plastic all round it
+    if DECK_SUPPORT == "panels":
+        import cadquery as cq
+
+        usb_side = -DC_JACK_SIDE
+        usb_z = ACRYLIC_T + BOARD_STANDOFF_H + BOARD_T + BOARD_USB_Z
+        x0 = BOARD_L / 2 - 1.0
+        plug = (cq.Workplane("XY").box(PLATE_W / 2 + 10 - x0, USB_PLUG[0], USB_PLUG[1])
+                .translate(((PLATE_W / 2 + 10 + x0) / 2, BOARD_USB_Y, usb_z)))
+        if usb_side < 0:
+            plug = plug.mirror("YZ")
+        panel = solids[f"side_panel_{'right' if usb_side > 0 else 'left'}"]
+        if panel.intersect(plug.val()).Volume() > 0.01:
+            problems.append("side panel blocks the board's USB plug - move or enlarge a window")
+        for side in (-1, 1):
+            for x, y in panel_deck_inserts(side) + panel_bracket_inserts(side):
+                wall = PANEL_BOSS_D / 2 - INSERT_HOLE_D / 2
+                if wall < 2.2:
+                    problems.append(f"only {wall:.1f} mm of plastic round the insert at ({x},{y})")
+        if not panel_windows(1):
+            problems.append("side panel has no window for cables")
+    elif DECK_SUPPORT != "standoffs":
+        problems.append(f"DECK_SUPPORT must be 'panels' or 'standoffs', not {DECK_SUPPORT!r}")
     # 6. a strap must not be wider than the battery is long (it would slip off)
     if 2 * STRAP_OFFSET + STRAP_W > BATTERY[0] + 2.0:
         problems.append("straps overhang the battery ends - reduce STRAP_OFFSET")
@@ -939,6 +1100,10 @@ def mass_properties(parts):
         solid = wp.val()
         if name.endswith("_plate"):
             m = solid.Volume() * ACRYLIC_DENSITY
+        elif name.startswith("side_panel"):
+            side = 1 if name.endswith("right") else -1
+            inserts = 2 * len(panel_deck_inserts(side)) + len(panel_bracket_inserts(side))
+            m = solid.Volume() * PANEL_DENSITY * PANEL_FILL + inserts * INSERT_G
         else:
             key = next((k for k in sorted(MASSES_G, key=len, reverse=True) if name.startswith(k)), None)
             if key is None:
@@ -1056,6 +1221,7 @@ def main():
     track = track_width()
     phys = physics(parts)
     print(f"plates {PLATE_W:g} x {PLATE_L:g} mm, wheelbase {WHEELBASE:g} mm, track (wheel centres) {track:g} mm")
+    print(f"deck support: {DECK_SUPPORT}")
     print(f"ground clearance {clearance:.1f} mm, deck gap {STANDOFF_H:g} mm, "
           f"overall {track + WHEEL_W:g} W x {max(PLATE_L, WHEELBASE + WHEEL_D):g} L mm")
     print(f"mass ~{phys['mass_g']:.0f} g, CoG {phys['cog_h_mm']:.0f} mm above ground ({phys['cog'][1]:+.1f} mm fore/aft), "
@@ -1079,6 +1245,19 @@ def main():
     print(f"cut sheet: both plates in {sheet_w:.0f} x {sheet_h:.0f} mm")
     write_pdf([bottom, top, coupon], out / "print_template_1to1.pdf")
     write_step(parts, out / "chassis_assembly.step")
+    if DECK_SUPPORT == "panels":
+        import cadquery as cq
+
+        panel = side_panel_for_printing()
+        cq.exporters.export(panel, str(out / "side_panel.stl"), tolerance=0.02, angularTolerance=0.1)
+        cq.exporters.export(panel, str(out / "side_panel.step"))
+        cq.exporters.export(insert_test_piece(), str(out / "insert_test.stl"), tolerance=0.02, angularTolerance=0.1)
+        bb = panel.val().BoundingBox()
+        vol = panel.val().Volume()
+        print(f"side panel: {bb.xlen:.0f} x {bb.ylen:.0f} x {bb.zlen:.1f} mm on the bed, "
+              f"~{vol * PANEL_DENSITY * PANEL_FILL:.0f} g PETG each; "
+              f"{2 * len(panel_deck_inserts(1)) + len(panel_bracket_inserts(1))} inserts each; "
+              f"windows at y {', '.join(f'{a:.0f}..{b:.0f}' for a, b in panel_windows(1))}")
     write_glb(parts, out / "chassis_assembly.glb")
     print(f"wrote {out}")
 

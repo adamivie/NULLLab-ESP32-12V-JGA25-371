@@ -12,7 +12,8 @@ with realistic parts:
   * JGA25-371 motors: gearbox, D-shaft, can, encoder PCB, 6-pin header + plug
     and the six encoder/motor wires running up through the wire slots
   * 65 mm wheels: treaded tyre, spoked rim, brass hex coupling
-  * brass M3 x 40 deck standoffs, nylon board standoffs, all screws and nuts
+  * the 3D-printed side panels with their brass heat-set inserts (or brass
+    M3 x 40 standoffs), nylon board standoffs, all screws and nuts
   * the 3S LiPo with its straps and lead up to the DC jack
   * the Maker-ESP32 itself, from NULLLAB's official STEP model (every component)
 
@@ -55,6 +56,7 @@ BLACK = (0.10, 0.10, 0.11, 1.0)
 STEEL = (0.62, 0.64, 0.67, 1.0)
 DARK_STEEL = (0.25, 0.26, 0.28, 1.0)
 BRASS = (0.80, 0.65, 0.30, 1.0)
+PRINTED = C.PANEL_COLOUR
 NYLON = (0.93, 0.92, 0.88, 1.0)
 GEARBOX = (0.78, 0.79, 0.80, 1.0)
 CAN = (0.70, 0.72, 0.75, 1.0)
@@ -154,12 +156,19 @@ def bracket(s, y):
 
 
 def bracket_hardware(s, y):
-    """Flange screws (heads on the plate) + nylock nuts, and the 2 motor screws."""
+    """Flange screws (heads on the plate) + nylock nuts, and the 2 motor screws.
+    With side panels the outer row instead goes up from below into the
+    panel's inserts (no nuts)."""
     T = C.BRK_T
     screws = nuts = None
+    into_panel = C.DECK_SUPPORT == "panels"
     for row in C.BRK_HOLE_ROWS:
         for dy in (-C.BRK_HOLE_SPACING / 2, C.BRK_HOLE_SPACING / 2):
             x = s * (HALF - row)
+            if into_panel and row == min(C.BRK_HOLE_ROWS):
+                sc = pan_screw_z(x, y + dy, -T, False, C.BRK_PANEL_SCREW_L)
+                screws = sc if screws is None else screws.union(sc)
+                continue
             sc = pan_screw_z(x, y + dy, C.ACRYLIC_T, True, C.BRK_SCREW_L)
             nt = hex_z(NUT_AF, x, y + dy, -T - NUT_H, -T, hole=3.0)
             screws = sc if screws is None else screws.union(sc)
@@ -235,6 +244,37 @@ def wheel(s, y):
     coupling = hex_x(7.0, face_out + s * 1.5, face_out + s * 19.0, y, AXIS_Z, hole=4.0)
     rim = ring.union(web).union(hub).cut(hex_x(7.0, face_out, face_out + s * 20.0, y, AXIS_Z))
     return {"tyre": (tyre, TYRE), "rim": (rim, RIM_BLUE), "coupling": (coupling, BRASS)}
+
+
+def deck_supports():
+    if C.DECK_SUPPORT == "panels":
+        return side_panels()
+    return deck_standoffs()
+
+
+def insert_body(x, y, z0, z1):
+    """Brass heat-set insert (knurled body simplified to a tube)."""
+    return cyl_z(C.INSERT_OD - 0.3, x, y, z0, z1).cut(cyl_z(2.5, x, y, z0 - 1, z1 + 1))
+
+
+def side_panels():
+    parts = []
+    z0, z1 = C.ACRYLIC_T, C.ACRYLIC_T + C.STANDOFF_H
+    for side, tag in ((-1, "left"), (1, "right")):
+        parts.append((f"side_panel_{tag}", C.side_panel_solid(side), PRINTED))
+        inserts = screws = None
+        for x, y in C.panel_deck_inserts(side):
+            for a, b in ((z0, z0 + C.INSERT_L), (z1 - C.INSERT_L, z1)):
+                ins = insert_body(x, y, a, b)
+                inserts = ins if inserts is None else inserts.union(ins)
+            sc = pan_screw_z(x, y, 0.0, False, C.PANEL_SCREW_L).union(
+                pan_screw_z(x, y, z1 + C.ACRYLIC_T, True, C.PANEL_SCREW_L))
+            screws = sc if screws is None else screws.union(sc)
+        for x, y in C.panel_bracket_inserts(side):
+            inserts = inserts.union(insert_body(x, y, z0, z0 + C.INSERT_L))
+        parts.append((f"side_panel_inserts_{tag}", inserts, BRASS))
+        parts.append((f"side_panel_screws_{tag}", screws, DARK_STEEL))
+    return parts
 
 
 def deck_standoffs():
@@ -394,7 +434,7 @@ def main():
             parts.append((f"motor_{tag}_{name}", wp, col))
         for name, (wp, col) in wheel(s, y).items():
             parts.append((f"wheel_{tag}_{name}", wp, col))
-    parts += deck_standoffs()
+    parts += deck_supports()
     parts += board_hardware(board_z)
 
     # The real board, placed so its holes land on the plate's board holes.
@@ -426,6 +466,18 @@ def main():
         vol = board_shape.intersect(sh).Volume()
         if vol > 0.05:
             problems.append(f"real board model collides with {name}: {vol:.2f} mm^3")
+    # every screw must sit in its holes: a screw that is too long (bottoms out
+    # in an insert hole) or misplaced cuts into a plate, panel or bracket
+    hosts = [(n, wp.val()) for n, wp, _ in parts if n.endswith("_plate") or n.startswith(("side_panel_left", "side_panel_right", "bracket_left", "bracket_right"))]
+    for name, wp, _ in parts:
+        if "screws" not in name:
+            continue
+        sh = wp.val()
+        for host, hs in hosts:
+            if _boxes_overlap(sh.BoundingBox(), hs.BoundingBox()):
+                vol = sh.intersect(hs).Volume()
+                if vol > 0.05:
+                    problems.append(f"{name} cuts into {host}: {vol:.2f} mm^3 (screw too long or hole missing)")
     if problems:
         print("FULL MODEL CHECK FAILED:")
         for p in problems:
