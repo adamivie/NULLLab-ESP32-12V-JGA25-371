@@ -11,6 +11,7 @@
 #include "StallDetector.h"
 #include "VelocityEstimator.h"
 #include "WheelSpeedController.h"
+#include "WifiConfig.h"
 
 static int g_failures = 0;
 static int g_checks = 0;
@@ -332,6 +333,257 @@ static void testControlProtocol() {
   const char withNul[] = {'S', '\0', 'x'};
   CHECK(parseMessage(withNul, 3).type == MessageType::Invalid);
   CHECK(parseMessage(nullptr, 3).type == MessageType::Invalid);
+
+  // Ping.
+  m = parse("P 42");
+  CHECK(m.type == MessageType::Ping);
+  CHECK_NEAR(m.a, 42.0f, 1e-6f);
+  for (const char* b : {"P", "P -1", "P 1.5", "P 16777216", "P 1 2"}) CHECK(parse(b).type == MessageType::Invalid);
+
+  // Driving feel.
+  m = parse("T 0.35 0.65");
+  CHECK(m.type == MessageType::Feel);
+  CHECK_NEAR(m.a, 0.35f, 1e-6f);
+  CHECK_NEAR(m.b, 0.65f, 1e-6f);
+  for (const char* b : {"T", "T 0.5", "T 1.1 0.5", "T -0.1 0.5", "T 0.5 0.1", "T 0.5 1.5", "T 0.5 0.5 1"}) {
+    CHECK(parse(b).type == MessageType::Invalid);
+  }
+
+  // Light effect settings: mode rgb1 rgb2 palette speed brightness movingOnly.
+  m = parse("E 4 16711680 255 6 100 255 1");
+  CHECK(m.type == MessageType::Leds);
+  CHECK(m.leds.mode == LedMode::SpinFade && m.leds.color1 == 0xFF0000 && m.leds.color2 == 0x0000FF);
+  CHECK(m.leds.palette == LedPalette::Custom && m.leds.speed == 100 && m.leds.brightness == 255 && m.leds.movingOnly);
+  for (const char* b : {"E", "E 4 0 0 0 50 40", "E 9 0 0 0 50 40 1", "E 4 16777216 0 0 50 40 1", "E 4 0 0 7 50 40 1",
+                        "E 4 0 0 0 0 40 1", "E 4 0 0 0 101 40 1", "E 4 0 0 0 50 0 1", "E 4 0 0 0 50 256 1",
+                        "E 4 0 0 0 50 40 2", "E 4.5 0 0 0 50 40 1", "E -1 0 0 0 50 40 1", "E 4 0 0 0 50 40 1 1"}) {
+    const bool rejected = parse(b).type == MessageType::Invalid;
+    if (!rejected) printf("  accepted bad message: '%s'\n", b);
+    CHECK(rejected);
+  }
+}
+
+static bool sameColor(LedRgb c, uint32_t hex) {
+  return c.r == ((hex >> 16) & 0xFF) && c.g == ((hex >> 8) & 0xFF) && c.b == (hex & 0xFF);
+}
+
+static void testLedEffects() {
+  LedConfig cfg;
+  cfg.color1 = 0xFF0000;
+  cfg.color2 = 0x0000FF;
+  cfg.speed = 50;
+  LedMotion still, forward, reverse, right;
+  forward.forward = 0.5f;
+  forward.moving = true;
+  reverse.forward = -0.5f;
+  reverse.moving = true;
+  right.turn = 0.5f;
+  right.moving = true;
+  LedRgb px[kLedRingSize];
+  LedClock clock;
+
+  // Settings survive a round trip through the wire/storage fields.
+  uint32_t fields[kLedConfigFields];
+  LedConfig back;
+  cfg.mode = LedMode::PaletteSweep;
+  ledConfigToFields(cfg, fields);
+  CHECK(ledConfigFromFields(fields, &back));
+  CHECK(back.mode == cfg.mode && back.color1 == cfg.color1 && back.color2 == cfg.color2 && back.speed == cfg.speed);
+
+  // "Moving only": the clock is frozen at rest and runs while moving.
+  cfg.mode = LedMode::Pulse;
+  cfg.movingOnly = true;
+  clock.advance(cfg, still, 0.5f);
+  CHECK(clock.phase == 0.0f);
+  clock.advance(cfg, forward, 0.5f);
+  CHECK(clock.phase > 0.0f);
+  // Reversing or turning left runs the animation the other way.
+  LedClock a, b;
+  a.phase = b.phase = 10.0f;
+  a.advance(cfg, forward, 0.1f);
+  b.advance(cfg, reverse, 0.1f);
+  CHECK(a.phase > 10.0f && b.phase < 10.0f);
+  // Without "moving only" it always runs.
+  cfg.movingOnly = false;
+  LedClock c;
+  c.advance(cfg, still, 0.5f);
+  CHECK(c.phase > 0.0f);
+
+  // Solid: every LED is colour 1.
+  cfg.mode = LedMode::Solid;
+  renderLeds(cfg, still, clock, px);
+  for (const LedRgb& p : px) CHECK(sameColor(p, 0xFF0000));
+
+  // Pulse at rest (moving only) is a steady dim colour 1; never brighter than colour 1.
+  cfg.mode = LedMode::Pulse;
+  cfg.movingOnly = true;
+  renderLeds(cfg, still, clock, px);
+  CHECK(px[0].r > 0 && px[0].r < 255 && px[0].g == 0 && px[0].b == 0);
+
+  // Blink alternates between the two colours.
+  cfg.mode = LedMode::Blink;
+  clock.phase = 0.25f;
+  renderLeds(cfg, forward, clock, px);
+  CHECK(sameColor(px[0], 0xFF0000));
+  clock.phase = 0.75f;
+  renderLeds(cfg, forward, clock, px);
+  CHECK(sameColor(px[0], 0x0000FF));
+
+  // Spin (blink): exactly one LED is colour 1 and it moves clockwise.
+  cfg.mode = LedMode::SpinBlink;
+  for (int step = 0; step < kLedRingSize; ++step) {
+    clock.phase = (step + 0.5f) / kLedRingSize;
+    renderLeds(cfg, right, clock, px);
+    for (int i = 0; i < kLedRingSize; ++i) CHECK(sameColor(px[i], i == step ? 0xFF0000 : 0x0000FF));
+  }
+
+  // Spin (fade): the head is the brightest LED.
+  cfg.mode = LedMode::SpinFade;
+  cfg.color2 = 0x000000;
+  clock.phase = 2.0f / kLedRingSize;  // head exactly on LED 2
+  renderLeds(cfg, right, clock, px);
+  CHECK(px[2].r == 255 && px[1].r < px[2].r && px[3].r < px[1].r);
+
+  // Front/back: front LEDs colour 1, rear colour 2; the leading end is brighter.
+  cfg.mode = LedMode::FrontBack;
+  cfg.color2 = 0x0000FF;
+  renderLeds(cfg, forward, clock, px);
+  CHECK(px[0].r == 255 && px[1].r == 255 && px[0].b == 0);
+  CHECK(px[2].b > 0 && px[2].b < 255 && px[3].r == 0);
+  renderLeds(cfg, reverse, clock, px);
+  CHECK(px[2].b == 255 && px[3].b == 255 && px[0].r < 255);
+
+  // Rainbow: the four LEDs show different colours.
+  cfg.mode = LedMode::Rainbow;
+  clock.phase = 0.0f;
+  renderLeds(cfg, forward, clock, px);
+  CHECK(sameColor(px[0], 0xFF0000));
+  CHECK(!(px[0].r == px[2].r && px[0].g == px[2].g && px[0].b == px[2].b));
+
+  // Palette sweep stays inside the palette: "Fire" never shows blue.
+  cfg.mode = LedMode::PaletteSweep;
+  cfg.palette = LedPalette::Fire;
+  for (int k = 0; k < 40; ++k) {
+    clock.phase = k * 0.137f;
+    renderLeds(cfg, forward, clock, px);
+    for (const LedRgb& p : px) CHECK(p.b == 0 && p.r > 0);
+  }
+}
+
+// ---------------------------------------------------------------------------
+static void testWifiConfig() {
+  printf("WifiConfig\n");
+  // Validation
+  CHECK(validateWifiCredential("Quelab", "") == WifiCredError::Ok);           // open network
+  CHECK(validateWifiCredential("Quelab", nullptr) == WifiCredError::Ok);
+  CHECK(validateWifiCredential("", "password1") == WifiCredError::SsidEmpty);
+  CHECK(validateWifiCredential(nullptr, "password1") == WifiCredError::SsidEmpty);
+  CHECK(validateWifiCredential("123456789012345678901234567890123", "") == WifiCredError::SsidTooLong);
+  CHECK(validateWifiCredential("12345678901234567890123456789012", "") == WifiCredError::Ok);  // exactly 32
+  CHECK(validateWifiCredential("Q", "1234567") == WifiCredError::PassTooShort);
+  CHECK(validateWifiCredential("Q", "12345678") == WifiCredError::Ok);
+  char p63[64], p64[65], p65[66];
+  memset(p63, 'x', 63); p63[63] = '\0';
+  memset(p64, 'a', 64); p64[64] = '\0';
+  memset(p65, 'a', 65); p65[65] = '\0';
+  CHECK(validateWifiCredential("Q", p63) == WifiCredError::Ok);
+  CHECK(validateWifiCredential("Q", p64) == WifiCredError::Ok);  // hex key
+  CHECK(validateWifiCredential("Q", p65) == WifiCredError::PassTooLong);
+  p64[10] = 'g';
+  CHECK(validateWifiCredential("Q", p64) == WifiCredError::PassBadHex);
+  CHECK(strlen(wifiCredErrorText(WifiCredError::PassTooShort)) > 0);
+
+  // List: newest first, update moves to the front, oldest dropped when full.
+  WifiNetworkList list;
+  CHECK(list.add("Home", "homepass1") == WifiCredError::Ok);
+  CHECK(list.add("Quelab", "labpass12") == WifiCredError::Ok);
+  CHECK(list.count() == 2 && strcmp(list.at(0).ssid, "Quelab") == 0 && strcmp(list.at(1).ssid, "Home") == 0);
+  CHECK(list.add("Home", "newpass12") == WifiCredError::Ok);
+  CHECK(list.count() == 2 && strcmp(list.at(0).ssid, "Home") == 0 && strcmp(list.at(0).pass, "newpass12") == 0);
+  CHECK(list.add("Bad", "short") == WifiCredError::PassTooShort && list.count() == 2);
+  for (const char* n : {"A", "B", "C", "D"}) CHECK(list.add(n, "") == WifiCredError::Ok);
+  CHECK(list.count() == kWifiMaxSaved);
+  CHECK(strcmp(list.at(0).ssid, "D") == 0 && list.find("Quelab") < 0 && list.find("Home") == 4);  // oldest dropped
+  CHECK(list.remove("B") && !list.remove("B") && list.count() == 4 && list.find("C") == 1 && list.find("A") == 2);
+
+  // Flash image round trip, and corrupt images rejected.
+  WifiNetworkList::Blob blob;
+  list.toBlob(blob);
+  WifiNetworkList back;
+  CHECK(back.fromBlob(&blob, sizeof(blob)) && back.count() == 4 && strcmp(back.at(3).pass, "newpass12") == 0);
+  CHECK(!back.fromBlob(&blob, sizeof(blob) - 1) && back.count() == 0);
+  WifiNetworkList::Blob bad = blob;
+  bad.version = 9;
+  CHECK(!back.fromBlob(&bad, sizeof(bad)));
+  bad = blob;
+  bad.count = kWifiMaxSaved + 1;
+  CHECK(!back.fromBlob(&bad, sizeof(bad)));
+  bad = blob;
+  memset(bad.items[1].ssid, 'z', sizeof(bad.items[1].ssid));  // not terminated
+  CHECK(!back.fromBlob(&bad, sizeof(bad)));
+  bad = blob;
+  bad.items[1] = bad.items[0];  // duplicate name
+  CHECK(!back.fromBlob(&bad, sizeof(bad)));
+  bad = blob;
+  strcpy(bad.items[2].pass, "short");
+  CHECK(!back.fromBlob(&bad, sizeof(bad)) && back.count() == 0);
+  WifiNetworkList::Blob empty;
+  WifiNetworkList().toBlob(empty);
+  CHECK(back.fromBlob(&empty, sizeof(empty)) && back.count() == 0);
+
+  // Attempt order: seen networks strongest first, then unseen (hidden) ones.
+  WifiCredential known[4];
+  strcpy(known[0].ssid, "Home");
+  strcpy(known[1].ssid, "Quelab");
+  strcpy(known[2].ssid, "Hidden");
+  strcpy(known[3].ssid, "Quelab");  // built-in copy of a saved network
+  const WifiSeen seen[] = {{"Neighbour", -40}, {"Home", -80}, {"Quelab", -70}, {"Quelab", -55}};
+  int order[4];
+  int n = planWifiAttempts(known, 4, seen, 4, order);
+  CHECK(n == 3 && order[0] == 1 && order[1] == 0 && order[2] == 2);
+  n = planWifiAttempts(known, 3, nullptr, 0, order);
+  CHECK(n == 3 && order[0] == 0 && order[1] == 1 && order[2] == 2);
+  CHECK(planWifiAttempts(known, 0, seen, 4, order) == 0);
+
+  // Disconnect reasons
+  CHECK(classifyWifiDisconnect(201) == WifiFailure::NotFound);
+  CHECK(classifyWifiDisconnect(210) == WifiFailure::NotFound);
+  CHECK(classifyWifiDisconnect(15) == WifiFailure::BadPassword);
+  CHECK(classifyWifiDisconnect(202) == WifiFailure::BadPassword);
+  CHECK(classifyWifiDisconnect(204) == WifiFailure::BadPassword);
+  CHECK(classifyWifiDisconnect(8) == WifiFailure::Other);
+  CHECK(classifyWifiDisconnect(0) == WifiFailure::None);
+  CHECK(strcmp(wifiFailureText(WifiFailure::BadPassword), "Wrong password") == 0);
+
+  // Setup network policy
+  ApPolicyInput in{true, false, kApBootWindowMs + 1, 0, kApIdleOffMs + 1};
+  CHECK(!apShouldRun(in));                       // joined, after the boot window, nobody on it
+  in.stationConnected = false;
+  CHECK(apShouldRun(in));                        // not joined: always available
+  in.stationConnected = true;
+  in.uptimeMs = 1000;
+  CHECK(apShouldRun(in));                        // first minutes after power-on
+  in.uptimeMs = kApBootWindowMs + 1;
+  in.apStations = 1;
+  CHECK(apShouldRun(in));                        // someone is using it
+  in.apStations = 0;
+  in.msSinceApStation = 1000;
+  CHECK(apShouldRun(in));                        // they only just left
+  in.msSinceApStation = kApIdleOffMs + 1;
+  in.testing = true;
+  CHECK(apShouldRun(in));                        // a join from the setup page is running
+
+  // JSON escaping
+  char out[64];
+  CHECK(jsonEscape("Quelab", out, sizeof(out)) && strcmp(out, "Quelab") == 0);
+  CHECK(jsonEscape("a\"b\\c", out, sizeof(out)) && strcmp(out, "a\\\"b\\\\c") == 0);
+  CHECK(jsonEscape("tab\there\x01", out, sizeof(out)) && strcmp(out, "tab\\u0009here\\u0001") == 0);
+  CHECK(jsonEscape("</script>", out, sizeof(out)) && strcmp(out, "\\u003c/script>") == 0);
+  CHECK(jsonEscape("caf\xc3\xa9", out, sizeof(out)) && strcmp(out, "caf\xc3\xa9") == 0);  // UTF-8 kept
+  char tiny[4];
+  CHECK(!jsonEscape("abcd", tiny, sizeof(tiny)) && tiny[0] == '\0');
+  CHECK(jsonEscape("abc", tiny, sizeof(tiny)) && strcmp(tiny, "abc") == 0);
+  CHECK(jsonEscape("", tiny, sizeof(tiny)) && tiny[0] == '\0');
 }
 
 int main() {
@@ -341,6 +593,8 @@ int main() {
   testStallDetector();
   testSkidSteer();
   testControlProtocol();
+  testLedEffects();
+  testWifiConfig();
   printf("\n%d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }
